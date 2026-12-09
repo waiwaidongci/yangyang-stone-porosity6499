@@ -29,7 +29,7 @@ def process_one():
             "observations": dataset["row_count"],
             "metrics": result["metrics"],
             "diagnostics": result["diagnostics"],
-            "handoff": decision.handoff(result),
+            "handoff": decision.handoff(result, parameters.priority_slots),
             "artifact": {"columns": list(records[0]), "records": records},
         }
         json.dumps(report, allow_nan=False)

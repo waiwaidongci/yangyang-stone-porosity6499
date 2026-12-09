@@ -2,14 +2,20 @@ import hashlib
 import json
 
 from src.database import pool
-from src.domain.contract import MIN_ROWS, normalize
+from src.domain.contract import MIN_ROWS, Observation, normalize
 from src.errors import Problem
 from src.models import audit, datasets
 
 
 def prepare(data):
     try:
+        # normalize() resolves decimal-ratio vs percent conventions per coupon,
+        # preserves the raw cell and station by id, and checks id uniqueness.
         rows = normalize([row.model_dump() for row in data.rows])
+        # Re-validate the canonical percent contract (ranges and types) after
+        # conversion; lineage extras are allowed through on Observation.
+        for row in rows:
+            Observation.model_validate(row)
     except ValueError as error:
         raise Problem(422, "invalid_observations", str(error)) from None
     if len(rows) < MIN_ROWS:

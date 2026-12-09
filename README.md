@@ -48,7 +48,7 @@ curl --fail http://127.0.0.1:18262/api/workflow
 ## 按班次交接
 
 1. 分析员在 08:30 从 `POST /api/auth/login` 获得令牌。
-2. 值班员通过 `GET /api/stone-coupon-probes` 定位 `limestone-coupon-a23.csv`。自有批次通过 `POST /api/stone-coupon-probes` 以名称和 JSON 行导入。CSV 文件通过 `POST /api/stone-coupon-probes/csv?name=<文件名>` 上传，请求类型为 `text/csv`。
+2. 值班员通过 `GET /api/stone-coupon-probes` 定位 `limestone-coupon-a23.csv`。自有批次通过 `POST /api/stone-coupon-probes` 以名称和 JSON 行导入。CSV 文件通过 `POST /api/stone-coupon-probes/csv?name=<文件名>` 上传，请求类型为 `text/csv`。外协混批的小数/百分数孔隙率、中文表头与 `station`（站别）、`caliber`（口径）列可直接上传，归一与保留规则见下文“外协混批的记录口径归一”。
 3. 通过 `POST /api/runs` 提交 `dataset_id` 及可选 `parameters`。重复请求复用 `Idempotency-Key`。
 4. 运行从 `queued` 进入 `running`，最终保存 `succeeded` 或 `failed`。使用 `GET /api/runs/{id}` 获取结果。通过 `GET /api/runs/{id}/triage` 分页取得待复核项。
 5. 审核员检查 折外堆叠回归 指标 `holdout_mae`。门槛为 ≤ 3.5，低质量输出只能拒绝。
@@ -67,7 +67,7 @@ curl --fail http://127.0.0.1:18262/api/auth/login \
 
 ## 下游接口
 
-批准后可从 `GET /api/runs/{id}/release/work-plan` 获取分流后的交班计划。下游可按 `mode=all|routine|review` 筛选，并以 `limit` 和 `offset` 分页。每次分页都返回发布批次 SHA-256。
+批准后可从 `GET /api/runs/{id}/release/work-plan` 获取分流后的交班计划。下游可按 `mode=all|routine|review|pending` 筛选（`pending` 为口径不明、等下一班补口径的片），并以 `limit` 和 `offset` 分页。每次分页都返回发布批次 SHA-256；每个交班条目含 `id`、`station`（站别）、`porosity_raw`（原始数值）、`caliber_status`、`lane`、`disposition` 与主估计 `estimated_porosity_pct`。`GET /api/runs/{id}/triage` 支持可选 `lane=repeat_capillary|priority_saturation` 过滤，其 `total`/条目与报告 `handoff.review_ids` 完全一致。
 
 ## 观测与算法
 
@@ -79,9 +79,20 @@ curl --fail http://127.0.0.1:18262/api/auth/login \
 | `echo_speed` | 500–7500 |
 | `capillary_rate` | 0–12 |
 | `fissure_mm` | 0–2 |
-| `porosity_pct` | 0–55 |
+| `porosity_pct` | 0–55（归一后一律为百分数） |
 
 调优字段为 `meta_alpha`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
+
+### 外协混批的记录口径归一
+
+外协批次的孔隙率可能写成小数比例（`0.183`）、百分数（`18.3`）或带百分号的文本（`"18.3%"`），CSV 表头还可能是中文（`片号/站别/孔隙率/口径`）。导入时由 `backend/src/domain/porosity.py` 按片号逐行归一到百分数：
+
+- 带 `%`/`percent` 或显式单位标记的按声明换算；裸数值大于 1 视为百分数，`[0,1]` 的小数按比例 ×100；整批全为小数量级时按“小数批”统一换算。
+- 原始孔隙率单元格保留在 `porosity_raw`，送样单站别保留在 `station`，原口径措辞保留在 `caliber_raw`，均随片号进入数据集、作业报告、`release.csv` 与交班计划，饱水岗可按片号+站别对上实物。
+- 口径明确为“不明/unknown/待补”或无法安全判定的片，标记 `caliber_status=ambiguous` 并进入独立的 `caliber_pending`（口径待补）车道，只给特征估计作参考，**不进入**复核名单或高孔隙复验，等下一班补口径后重跑。
+- 计算按片号排序后做确定性切分与折外估计，输入乱序不改变任一片的车道与结论；报告为批次内每一片都生成记录（不再只有 holdout 切片），复核名单、`/triage`、`/release/work-plan` 与 `release.csv` 同源同序、计数一致。
+- `POST /api/runs` 的可选参数 `priority_slots` 给出当天高孔隙复验位数量：真正的 `priority_saturation` 片仍全部留在复核名单中，只按估计值降序标注 `recheck_slot=today/next_shift`。
+- 180 片批次的归一、拟合与交班汇总在本机约 0.1 秒量级（含 sklearn 导入约 0.5 秒），满足交班耗时不超过 5 秒。
 
 ## 源码
 

@@ -4,13 +4,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.domain.contract import Observation
+from src.domain.contract import IngestRow
 
 
 class DatasetInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=3, max_length=120, pattern=r"^[^/\\]+$")
-    rows: list[Observation] = Field(min_length=1, max_length=5000)
+    rows: list[IngestRow] = Field(min_length=1, max_length=5000)
 
 
 class DatasetItem(BaseModel):

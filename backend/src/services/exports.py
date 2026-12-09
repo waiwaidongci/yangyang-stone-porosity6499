@@ -3,6 +3,7 @@ import io
 
 from src.database import pool
 from src.domain.contract import PRIMARY_OUTPUT, RESOURCE
+from src.domain.decision import LANE_PENDING
 from src.enums import Verdict
 from src.errors import Problem
 from src.models import reviews, runs
@@ -43,6 +44,11 @@ def render_csv(release):
     return buffer.getvalue()
 
 
+def _is_pending(row):
+    return bool(row.get("caliber_pending")) or row.get("bench_lane") == LANE_PENDING \
+        or row.get("caliber_status") == "ambiguous"
+
+
 def artifact_slice(run_id, mode, limit, offset):
     """Read a release's lineage and matching rows in their published order."""
     release = publication(run_id)
@@ -51,7 +57,12 @@ def artifact_slice(run_id, mode, limit, offset):
     if mode == "review":
         rows = [row for row in rows if row["review"]]
     elif mode == "routine":
-        rows = [row for row in rows if not row["review"]]
+        # Caliber-pending coupons are not routine deliverables today.
+        rows = [row for row in rows if not row["review"] and not _is_pending(row)]
+    elif mode == "pending":
+        rows = [row for row in rows if _is_pending(row)]
+    elif mode != "all":
+        raise Problem(422, "invalid_work_plan_mode", "mode must be all, review, routine or pending.")
     return release, artifact["columns"], rows, rows[offset:offset + limit]
 
 
@@ -59,16 +70,41 @@ def view_metadata(release, total, offset):
     return {"run_id": release["release_id"], "dataset_sha256": release["dataset_sha256"],
             "action": release["handoff"]["action"], "total": total, "offset": offset}
 
+
 def workflow_view(run_id, mode, limit, offset, selecting):
     """Expose an approved prediction as a bounded worklist for the receiving shift."""
     release, _, rows, page = artifact_slice(run_id, mode, limit, offset)
     all_records = release["artifact"]["records"]
     if selecting and selecting != PRIMARY_OUTPUT:
         raise Problem(422, "invalid_work_plan_field", "Use this workflow's primary result for work planning.")
+
     def work(row):
-        return {"id": row["id"], "estimate": row[PRIMARY_OUTPUT],
-                "disposition": "inspect" if row["review"] else "routine"}
+        if _is_pending(row):
+            disposition = "caliber_pending"
+        elif row["review"]:
+            disposition = "inspect"
+        else:
+            disposition = "routine"
+        return {
+            "id": row["id"],
+            "station": row.get("station", ""),
+            "porosity_raw": row.get("porosity_raw"),
+            "caliber_status": row.get("caliber_status", "percent"),
+            "lane": row.get("bench_lane"),
+            "disposition": disposition,
+            "estimate": row[PRIMARY_OUTPUT],
+            "base_disagreement_pct": row.get("base_disagreement_pct"),
+            "recheck_slot": row.get("recheck_slot"),
+        }
+
     inspect = sum(bool(row["review"]) for row in all_records)
-    return {**view_metadata(release, len(rows), offset), "estimate_field": PRIMARY_OUTPUT,
-            "inspect_total": inspect, "routine_total": len(all_records) - inspect,
-            "items": [work(row) for row in page]}
+    pending = sum(_is_pending(row) for row in all_records)
+    return {
+        **view_metadata(release, len(rows), offset),
+        "estimate_field": PRIMARY_OUTPUT,
+        "inspect_total": inspect,
+        "routine_total": len(all_records) - inspect - pending,
+        "caliber_pending_total": pending,
+        "handoff": release["handoff"],
+        "items": [work(row) for row in page],
+    }

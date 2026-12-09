@@ -28,9 +28,10 @@ def list_triage(
     run_id: UUID,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     offset: Annotated[int, Query(ge=0)] = 0,
+    lane: Annotated[str | None, Query(max_length=48)] = None,
     _user=Depends(current_user),
 ):
-    return triage.candidates(run_id, limit, offset)
+    return triage.candidates(run_id, limit, offset, lane)
 
 
 @router.get("/release")
@@ -50,7 +51,7 @@ def download(run_id: UUID, _user=Depends(current_user)):
 @router.get("/release/work-plan")
 def workflow_view(
     run_id: UUID,
-    mode: Literal["all", "review", "routine"] = "all",
+    mode: Literal["all", "review", "routine", "pending"] = "all",
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     offset: Annotated[int, Query(ge=0)] = 0,
     fields: Annotated[str | None, Query(max_length=280)] = None,
